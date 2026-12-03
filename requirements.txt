@@ -3,3 +3,4 @@ numpy
 numba
 scipy
 pytreegrav
+h5py

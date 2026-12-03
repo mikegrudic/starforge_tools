@@ -28,6 +28,7 @@ setup(
     ],
     package_dir={"": "src"},
     packages=setuptools.find_packages(where="src"),
+    package_data={"starforge_tools.emission": ["data/*.hdf5", "data/lines/*.npz"]},
     entry_points={
         "console_scripts": [
             "plot_sf=starforge_tools.plot_sf:main",

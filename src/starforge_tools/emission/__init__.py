@@ -94,7 +94,8 @@ def stellar_sources(snapdata):
 def gas_state(snapdata, bands=STARFORGE_BANDS, T_eff=None, mask=None, elements=None):
     """GasState of a snapshot's gas cells (those selected by `mask`, if given).
 
-    bands: the radiation bands that photoionize (ionization.Band); () ignores radiation
+    bands: the radiation bands that photoionize (ionization.Band); () ignores radiation. Bands whose column the
+        snapshot's PhotonEnergy does not have are dropped.
     T_eff: blackbody temperature [K] setting the spectral shape within the bands; default: the luminosity-weighted
         blackbodies of the snapshot's stars
     elements: symbols of the elements whose abundances to load; default: all the snapshot tracks
@@ -137,7 +138,12 @@ def gas_state(snapdata, bands=STARFORGE_BANDS, T_eff=None, mask=None, elements=N
     x_H0 = np.clip(x_H0 * (1 - field("MolecularMassFraction", 0.0)), 0, 1)
 
     u_bands = None
-    if bands and _get(snapdata, "PartType0/PhotonEnergy") is not None:
+    photon_energy = _get(snapdata, "PartType0/PhotonEnergy")
+    if photon_energy is not None:
+        # runs with fewer bands (e.g. ionizing radiation only) store fewer columns, or a 1-D array for one band
+        n_columns = photon_energy.shape[1] if photon_energy.ndim > 1 else 1
+        bands = tuple(b for b in bands if b.column < n_columns)
+    if bands and photon_energy is not None:
         energy = field("PhotonEnergy", columns=[b.column for b in bands]) * unit_mass * unit_velocity**2
         u_bands = np.maximum(energy, 0) * (rho / mass)[:, None]
     else:

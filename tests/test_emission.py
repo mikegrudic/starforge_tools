@@ -172,6 +172,16 @@ def test_snapshot_mask_and_missing_fields():
         gas_state(snapshot(**{"PartType0/Temperature": None}))
 
 
+def test_snapshot_fewer_bands():
+    # the fixture's radiation is all in band 0, so dropping the other bands must not change anything
+    snap = snapshot()
+    L = line_luminosity(snap, ["Halpha", "O3 5007", "S2 6716+6731"])
+    for energy in (snap["PartType0/PhotonEnergy"][:, 0], snap["PartType0/PhotonEnergy"][:, :1]):
+        state = gas_state(snapshot(**{"PartType0/PhotonEnergy": energy}))
+        assert state.bands == ion.STARFORGE_BANDS[:1] and state.u_bands.shape == (4, 1)
+        assert np.allclose(line_luminosity(state, ["Halpha", "O3 5007", "S2 6716+6731"]), L, rtol=1e-12)
+
+
 def test_stellar_spectrum_hardness():
     # hotter stars put more of the ionizing energy above the O+ edge
     cool, hot = (snapshot(**{"PartType5/StarLuminosity_Solar": np.array([L]),

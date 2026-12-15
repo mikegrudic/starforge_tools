@@ -5,7 +5,9 @@ The microphysics (rates, clumping factor, dust survival, constants and abundance
 only converts the snapshot to jaco's inputs."""
 
 import h5py
-from os import makedirs
+from importlib.metadata import version
+from os import makedirs, replace
+from os.path import abspath, dirname
 from joblib import delayed, Parallel
 from sys import argv
 from jaco.data import SolarAbundances
@@ -17,14 +19,17 @@ from jaco.models.starforge.dust_opacity import dust_survival
 from jaco.models.starforge.radiation import U_HABING
 import sympy as sp
 import numpy as np
+from numba import get_num_threads
 from meshoid import Meshoid
 from astropy import units as u
 
 HE_ATOMIC_NUMBER, FE_ATOMIC_NUMBER = 2, 26  # keys of the Metallicity columns in the snapshot header
 
 
-def output_dir_path(snapshot_path: str) -> str:
-    return snapshot_path.split("/snapshot")[0] + "/H2_formation_destruction"
+def rates_file_path(snapshot_path: str) -> str:
+    """Default output file for a snapshot, in the directory H2_formation_destruction next to it"""
+    snapnum = snapshot_path.split(".hdf5")[0].split("_")[-1]
+    return dirname(abspath(snapshot_path)) + f"/H2_formation_destruction/H2_formation_destruction_{snapnum}.hdf5"
 
 
 def evaluate(expression, inputs: dict):
@@ -50,18 +55,16 @@ def H2_destruction_rate(inputs: dict):
     return evaluate(photodissociation("H_2").rate + cosmic_ray_dissociation("H_2").rate, inputs)
 
 
-def compute_h2_rates(snapshot_path: str):
+def compute_h2_rates(snapshot_path: str, output_filepath=None):
     """Computes the formation and destruction rates for gas in the snapshot referenced by snapshot_path, and writes
-    an HDF5 file in the directory H2_formation_destruction next to the snapshot
+    an HDF5 file, by default in the directory H2_formation_destruction next to the snapshot. Returns its path.
     """
     print(snapshot_path)
     if ".hdf5" not in snapshot_path:
         return
-    output_dir = output_dir_path(snapshot_path)
-    makedirs(output_dir, exist_ok=True)
-
-    snapnum = snapshot_path.split(".hdf5")[0].split("_")[-1]
-    output_filepath = output_dir + f"/H2_formation_destruction_{snapnum}.hdf5"
+    if output_filepath is None:
+        output_filepath = rates_file_path(snapshot_path)
+    makedirs(dirname(output_filepath), exist_ok=True)
 
     fields_to_load = (
         "Masses",
@@ -100,7 +103,7 @@ def compute_h2_rates(snapshot_path: str):
     n_H = x_H0 * (1 - f_H2) * n_Htot
     n_H2 = 0.5 * x_H0 * f_H2 * n_Htot
 
-    M = Meshoid(pdata["Coordinates"])
+    M = Meshoid(pdata["Coordinates"], n_jobs=get_num_threads())  # else the neighbor search takes every core
     column_density = (
         0.5 * pdata["SmoothingLength"] * pdata["Density"]
         + pdata["Density"] ** 2 / np.sum(M.D(pdata["Density"]) ** 2, axis=1) ** 0.5
@@ -129,20 +132,26 @@ def compute_h2_rates(snapshot_path: str):
     form_unclumped = (H2_formation_rate(inputs, clumping=False) * to_Msun_Myr).clip(0)
     destruction = H2_destruction_rate(inputs) * to_Msun_Myr
 
-    with h5py.File(output_filepath, "w") as F:
-        F.create_dataset("ParticleIDs", data=particle_ids)
-        F.create_dataset("G0", data=inputs["G_LW"])
-        F.create_dataset("n_H", data=n_H)
-        F.create_dataset("ColumnDensity", data=inputs["N_H"])
-        F.create_dataset("ClumpingFactor", data=evaluate(clumping_factor, inputs))
-        F.create_dataset("H2_Formation_Rate_Msun_Myr", data=form)
-        F.create_dataset("H2_Formation_Rate_NoClumping_Msun_Myr", data=form_unclumped)
-        F.create_dataset("H2_Destruction_Rate_Msun_Myr", data=destruction)
+    per_cell = {
+        "G0": inputs["G_LW"],
+        "n_H": n_H,
+        "ColumnDensity": inputs["N_H"],
+        "ClumpingFactor": evaluate(clumping_factor, inputs),
+        "H2_Formation_Rate_Msun_Myr": form,
+        "H2_Formation_Rate_NoClumping_Msun_Myr": form_unclumped,
+        "H2_Destruction_Rate_Msun_Myr": destruction,
+    }
+    with h5py.File(output_filepath + ".tmp", "w") as F:
+        F.attrs["jaco_version"] = version("jaco")
+        F.create_dataset("ParticleIDs", data=particle_ids, compression="gzip", shuffle=True)
+        for name, data in per_cell.items():
+            F.create_dataset(name, data=data, dtype=np.float32, compression="gzip", shuffle=True)
         F.create_dataset("H2_Formation_Rate_total", data=np.sum(form))
         F.create_dataset("H2_Destruction_Rate_total", data=np.sum(destruction))
         F.create_dataset("Time_Myr", data=time_Myr)
+    replace(output_filepath + ".tmp", output_filepath)  # an interrupted run leaves no truncated file under the final name
 
-    return
+    return output_filepath
 
 
 def main():
